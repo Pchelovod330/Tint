@@ -3,6 +3,7 @@
 Ядро: Magnification API, матрицы и пресеты. Используется интерфейсом (color_app.py).
 """
 import ctypes
+import math
 import sys
 from ctypes import wintypes
 
@@ -113,6 +114,70 @@ def one_color(channel, boost, rest_sat):
     return channel_saturation(*gains)
 
 
+def red_green(boost, rest_sat):
+    """Цвет живёт только на оси красный-зелёный (разница R-G).
+    Где R и G примерно равны (синее, белое, серое, жёлтое) картинка серая.
+    boost - сила цвета, rest_sat - насыщенность всего остального."""
+    m = channel_saturation(rest_sat, rest_sat, rest_sat)
+    m[0][0] += boost   # выход R += boost * (R - G)
+    m[1][0] -= boost
+    m[0][1] -= boost   # выход G -= boost * (R - G)
+    m[1][1] += boost
+    return m
+
+
+def channel_gain(r=1.0, g=1.0, b=1.0):
+    """Умножает каждый канал на своё число."""
+    m = identity()
+    m[0][0], m[1][1], m[2][2] = r, g, b
+    return m
+
+
+def from_rows(rows):
+    """3x3 в привычной записи 'выход = M * вход' -> наша матрица 5x5."""
+    m = identity()
+    for out in range(3):
+        for inp in range(3):
+            m[inp][out] = rows[out][inp]
+    return m
+
+
+# Симуляция дальтонизма (приближённые матрицы)
+PROTANOPIA = from_rows([[0.567, 0.433, 0.0], [0.558, 0.442, 0.0], [0.0, 0.242, 0.758]])
+DEUTERANOPIA = from_rows([[0.625, 0.375, 0.0], [0.7, 0.3, 0.0], [0.0, 0.3, 0.7]])
+TRITANOPIA = from_rows([[0.95, 0.05, 0.0], [0.0, 0.433, 0.567], [0.0, 0.475, 0.525]])
+
+
+def night(warm):
+    """Тёплый ночной режим: убирает синий и немного зелёный."""
+    return channel_gain(1.0, 1.0 - 0.35 * warm, 1.0 - 0.75 * warm)
+
+
+def brightness_contrast(bright, contrast):
+    """bright от -0.5 до 0.5, contrast от 0 до 2 (1 = без изменений)."""
+    m = identity()
+    for i in range(3):
+        m[i][i] = contrast
+        m[4][i] = bright + 0.5 * (1 - contrast)
+    return m
+
+
+def hue_rotate(deg):
+    """Поворот всех оттенков по кругу."""
+    a = math.radians(deg)
+    c, s = math.cos(a), math.sin(a)
+    return from_rows([
+        [0.213 + c * 0.787 - s * 0.213, 0.715 - c * 0.715 - s * 0.715, 0.072 - c * 0.072 + s * 0.928],
+        [0.213 - c * 0.213 + s * 0.143, 0.715 + c * 0.285 + s * 0.140, 0.072 - c * 0.072 - s * 0.283],
+        [0.213 - c * 0.213 - s * 0.787, 0.715 - c * 0.715 + s * 0.715, 0.072 + c * 0.928 + s * 0.072],
+    ])
+
+
+def tint(gains):
+    """Чёрно-белое, окрашенное в один цвет (как старые мониторы)."""
+    return matmul(saturation(0.0), channel_gain(*gains))
+
+
 # ---------- Пресеты ----------
 # Параметр: (ключ, подпись, значение по умолчанию в %, минимум, максимум)
 SAT = ("sat", "Насыщенность", 100, 0, 300)
@@ -138,8 +203,53 @@ PRESETS = [
     ("Только синий", [("boost", "Сила выделения", 300, 100, 1000),
                       ("rest", "Насыщенность остального", 0, 0, 100)],
      lambda p: one_color(2, p["boost"] / 100, p["rest"] / 100)),
+    ("Красный и зелёный", [("boost", "Сила цвета", 200, 100, 1000),
+                           ("rest", "Насыщенность остального", 0, 0, 100)],
+     lambda p: red_green(p["boost"] / 100, p["rest"] / 100)),
     ("Сепия", [("amount", "Сила", 100, 0, 100)],
      lambda p: lerp(identity(), SEPIA, p["amount"] / 100)),
     ("Инверсия", [],
      lambda p: invert()),
+    ("Протанопия", [("amount", "Сила", 100, 0, 100)],
+     lambda p: lerp(identity(), PROTANOPIA, p["amount"] / 100)),
+    ("Дейтеранопия", [("amount", "Сила", 100, 0, 100)],
+     lambda p: lerp(identity(), DEUTERANOPIA, p["amount"] / 100)),
+    ("Тританопия", [("amount", "Сила", 100, 0, 100)],
+     lambda p: lerp(identity(), TRITANOPIA, p["amount"] / 100)),
+    ("Ночной режим", [("warm", "Тепло", 50, 0, 100)],
+     lambda p: night(p["warm"] / 100)),
+    ("Яркость и контраст", [("bright", "Яркость", 0, -50, 50),
+                            ("contrast", "Контраст", 100, 0, 200)],
+     lambda p: brightness_contrast(p["bright"] / 100, p["contrast"] / 100)),
+    ("Сдвиг оттенков", [("deg", "Угол", 120, 0, 360, "°")],
+     lambda p: hue_rotate(p["deg"])),
+    ("Зелёный терминал", [("amount", "Сила", 100, 0, 100)],
+     lambda p: lerp(identity(), tint((0.25, 1.0, 0.3)), p["amount"] / 100)),
+    ("Янтарный монитор", [("amount", "Сила", 100, 0, 100)],
+     lambda p: lerp(identity(), tint((1.0, 0.72, 0.12)), p["amount"] / 100)),
+]
+
+
+# ---------- Шейдерные пресеты (работают через color_shader.py) ----------
+# (название, id режима в шейдере, параметры). Значения передаются в шейдер как есть.
+FX = [
+    ("scan", "Строки (скан-линии)", 0, 0, 100),
+    ("vig", "Виньетка", 0, 0, 100),
+    ("pixel", "Пикселизация", 1, 1, 20, "px"),
+]
+
+SHADER_PRESETS = [
+    ("Красный и зелёный", "rg_blue",
+     [("boost", "Сила цвета", 130, 100, 300),
+      ("rest", "Насыщенность остального", 0, 0, 100),
+      ("thresh", "Порог синего", 5, 0, 50)] + FX),
+    ("Один оттенок", "one_hue",
+     [("hue", "Оттенок", 0, 0, 360, "°"),
+      ("width", "Ширина оттенка", 30, 5, 90, "°"),
+      ("boost", "Сила цвета", 150, 100, 300),
+      ("rest", "Насыщенность остального", 0, 0, 100)] + FX),
+    ("Эффекты", "fx",
+     [("scan", "Строки (скан-линии)", 40, 0, 100),
+      ("vig", "Виньетка", 40, 0, 100),
+      ("pixel", "Пикселизация", 1, 1, 20, "px")]),
 ]
