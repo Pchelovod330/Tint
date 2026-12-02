@@ -26,4 +26,10 @@ py -m pip install customtkinter
 python -m pip install customtkinter
 ```
 
+Если `python color_filter.py` не запускается, попробуйте:
+
+```
+py color_filter.py
+```
+
 Нужен Python 3.10+.
